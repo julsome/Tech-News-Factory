@@ -27,33 +27,25 @@ python -m services.sources_mcp.server   # MCP endpoint at http://localhost:8080/
 The server runs in stateless HTTP mode with plain JSON responses (no SSE), so it
 works behind Google API Gateway or any plain HTTP proxy.
 
-## Google Cloud setup (run once, signed in as yourself)
+## Google Cloud setup (run once)
+
+Open [Cloud Shell](https://shell.cloud.google.com) signed in as yourself, then:
 
 ```bash
-PROJECT=tech-news-factory-$RANDOM
-gcloud projects create $PROJECT
-gcloud billing accounts list                       # pick the billing account id
-gcloud billing projects link $PROJECT --billing-account=BILLING_ID
-gcloud config set project $PROJECT
-gcloud services enable run.googleapis.com cloudscheduler.googleapis.com \
-  firestore.googleapis.com secretmanager.googleapis.com storage.googleapis.com \
-  aiplatform.googleapis.com apigateway.googleapis.com servicecontrol.googleapis.com \
-  servicemanagement.googleapis.com artifactregistry.googleapis.com \
-  cloudbuild.googleapis.com billingbudgets.googleapis.com
-gcloud billing budgets create --billing-account=BILLING_ID \
-  --display-name="Tech News Factory" --budget-amount=20USD \
-  --filter-projects=projects/$PROJECT \
-  --threshold-rule=percent=0.75 --threshold-rule=percent=1.0   # alerts at $15 and $20
-gcloud firestore databases create --location=us-central1
+git clone https://github.com/julsome/tech-news-factory && cd tech-news-factory
+bash scripts/setup_gcp.sh
 ```
 
-Claude models on Vertex AI must also be enabled once in Model Garden
-(Claude Sonnet and Claude Haiku) for the project.
+It creates the project, links billing, sets a $20 budget with alerts at $15 and $20,
+enables the APIs, and creates Firestore, the `raw` and `issues` buckets and the
+`pipeline` service account. Afterwards, enable Claude Sonnet and Claude Haiku
+in Vertex AI Model Garden.
+
+**This repo is public:** never commit keys or tokens. They go in Secret Manager.
 
 ## Deploy sources-mcp
 
 ```bash
 gcloud run deploy sources-mcp --source . --region us-central1 \
   --no-allow-unauthenticated --set-env-vars CACHE_BACKEND=firestore
-gcloud firestore fields ttls update expires_at --collection-group=fetch_cache --enable-ttl
 ```
