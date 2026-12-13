@@ -11,9 +11,12 @@ Design: `docs/pipeline-architecture-v2.md` (project files).
 | --- | --- |
 | `services/sources_mcp/` | MCP server: `hn_top`, `rss_fetch`, `gov_feeds`, `fetch_article`, with a TTL cache |
 | `config/feeds.json` | Tech press and government feeds |
+| `pipeline/collect.py` | Daily job: calls sources-mcp, writes `raw/{date}/`, drops URLs seen in the last 60 days, triages with Claude Haiku on Vertex AI |
+| `pipeline/triage.py` | Triage prompt and structured output (section, player, score, one-line summary) |
+| `pipeline/storage.py`, `pipeline/seen.py` | Local folder or Cloud Storage; local JSON or Firestore dedup |
 | `tests/` | Unit tests and an end-to-end MCP-over-HTTP test |
 
-Still to build: the collect/triage job, the writer, archive-mcp, delivery-mcp, gateway config, schedules.
+Still to build: the writer, archive-mcp, delivery-mcp, gateway config, schedules.
 
 ## Run locally
 
@@ -22,6 +25,10 @@ python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 pytest
 python -m services.sources_mcp.server   # MCP endpoint at http://localhost:8080/mcp
+
+# Collect job (needs Google Cloud sign-in for the Claude calls)
+gcloud auth application-default login
+GCP_PROJECT=your-project python -m pipeline.collect   # writes .data/raw/{date}/
 ```
 
 The server runs in stateless HTTP mode with plain JSON responses (no SSE), so it
