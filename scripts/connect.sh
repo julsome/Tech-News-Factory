@@ -2,7 +2,7 @@
 # One-time: let GitHub Actions in julsome/tech-news-factory deploy and run the
 # pipeline, with no stored keys (Workload Identity Federation).
 # Only workflows running from the main branch of this one repo are trusted.
-# Run in Cloud Shell:  bash scripts/setup_github_oidc.sh
+# Run in Cloud Shell:  bash scripts/connect.sh
 set -euo pipefail
 
 PROJECT="${PROJECT:-$(gcloud config get-value project 2>/dev/null)}"
@@ -49,5 +49,5 @@ gcloud iam service-accounts add-iam-policy-binding "$DEPLOYER" --role=roles/iam.
   --quiet >/dev/null
 
 echo
-echo "Done. Send this line back in the thread:"
+echo "Done. Send a screenshot of this line back in the thread:"
 echo "PROJECT_NUMBER=$NUMBER"
