@@ -84,3 +84,12 @@ def test_claude_adapter_uses_haiku_for_triage():
     c = ClaudeVertex(client=SimpleNamespace(messages=SimpleNamespace(parse=parse)))
     c.structured("sys", "[]", TriageBatch, "fast")
     assert seen["model"] == "claude-haiku-5-5"
+
+
+def test_link_citations_and_missing_sections():
+    items = [{"url": "https://a.com"}, {"url": "https://b.com"}, {"url": "https://c.com"}]
+    md = "Outage hit [1, 3]. Already linked [FedScoop](https://f.com). Bad ref [9]."
+    out = write.link_citations(md, items)
+    assert "([1](https://a.com), [3](https://c.com))" in out
+    assert "[FedScoop](https://f.com)" in out and "[9]" in out
+    assert write.missing_sections("## The week in one page\n## Try this week")[0] == "Industry temperature"
