@@ -1,0 +1,93 @@
+name: Deploy pipeline
+
+# Push to main: test, build one image, deploy the collect and write jobs, and
+# keep their schedules in place. Run manually to also run a job right away.
+on:
+  push:
+    branches: [main]
+    paths: ["services/**", "pipeline/**", "config/**", "Dockerfile", "pyproject.toml", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "Job to run after deploying"
+        type: choice
+        options: [none, collect, write]
+        default: none
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  PROJECT: tech-news-factory-1873
+  REGION: us-central1
+  SA: pipeline@tech-news-factory-1873.iam.gserviceaccount.com
+  # Model provider: gemini until Claude quota on Vertex is approved, then claude.
+  LLM_PROVIDER: gemini
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install -e ".[dev]" && pytest -q
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/303184778144/locations/global/workloadIdentityPools/github/providers/github-repo
+          service_account: deployer@${{ env.PROJECT }}.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build image
+        run: |
+          IMAGE="$REGION-docker.pkg.dev/$PROJECT/cloud-run-source-deploy/pipeline:$GITHUB_SHA"
+          gcloud builds submit --project "$PROJECT" --region "$REGION" --tag "$IMAGE" .
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy jobs
+        run: |
+          COMMON="GCP_PROJECT=$PROJECT,VERTEX_REGION=global,LLM_PROVIDER=$LLM_PROVIDER,STORAGE_URL=gs://$PROJECT-raw,CACHE_BACKEND=firestore"
+          gcloud run jobs deploy collect --image "$IMAGE" --project "$PROJECT" --region "$REGION" \
+            --service-account "$SA" --command python --args="-m,pipeline.collect" \
+            --set-env-vars "$COMMON,SEEN_BACKEND=firestore,TRIAGE_PAUSE_SECONDS=10" \
+            --task-timeout 15m --max-retries 1 --memory 1Gi
+          gcloud run jobs deploy write --image "$IMAGE" --project "$PROJECT" --region "$REGION" \
+            --service-account "$SA" --command python --args="-m,pipeline.write" \
+            --set-env-vars "$COMMON,ISSUES_URL=gs://$PROJECT-issues" \
+            --task-timeout 60m --max-retries 2 --memory 2Gi
+
+      - name: Schedules (Eastern time)
+        run: |
+          schedule() {  # name, cron, job
+            URI="https://run.googleapis.com/v2/projects/$PROJECT/locations/$REGION/jobs/$3:run"
+            ARGS=(--project "$PROJECT" --location "$REGION" --schedule "$2" --time-zone "America/New_York"
+                  --uri "$URI" --http-method POST --oauth-service-account-email "$SA")
+            gcloud scheduler jobs update http "$1" "${ARGS[@]}" 2>/dev/null || \
+              gcloud scheduler jobs create http "$1" "${ARGS[@]}"
+          }
+          schedule collect-daily "0 5 * * *" collect
+          schedule write-friday "0 3 * * 5" write
+
+      - name: Run a job now
+        if: github.event_name == 'workflow_dispatch' && inputs.run != 'none'
+        run: gcloud run jobs execute "${{ inputs.run }}" --project "$PROJECT" --region "$REGION" --wait
+
+      - name: Show results
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.run != 'none'
+        run: |
+          DAY=$(TZ=America/New_York date +%F)
+          if [ "${{ inputs.run }}" = collect ]; then
+            gcloud storage cat "gs://$PROJECT-raw/raw/$DAY/run.json" || true
+          else
+            gcloud storage cat "gs://$PROJECT-issues/issues/$DAY/run.json" || true
+            gcloud storage cat "gs://$PROJECT-issues/issues/$DAY/issue.md" | head -c 60000 || true
+          fi
+          gcloud logging read "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"${{ inputs.run }}\" AND severity>=WARNING" \
+            --project "$PROJECT" --freshness 90m --limit 30 --format 'value(textPayload)' || true
