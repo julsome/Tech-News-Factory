@@ -1,6 +1,4 @@
 import json
-from types import SimpleNamespace
-
 import services.sources_mcp.server as srv
 from pipeline.collect import run
 from pipeline.seen import LocalSeen
@@ -9,20 +7,18 @@ from pipeline.triage import TriageBatch, Triaged
 
 
 class FakeLLM:
-    """Stands in for AnthropicVertex: marks government items as relevant."""
+    """Stands in for the model: marks government items as relevant."""
 
     def __init__(self):
         self.calls = 0
-        self.messages = self
 
-    def parse(self, **kw):
+    def structured(self, system, user, schema, tier):
         self.calls += 1
-        items = json.loads(kw["messages"][0]["content"])
+        items = json.loads(user)
         out = [Triaged(id=i["id"], section="modernization_gov" if i["source"] == "Gov" else "skip",
                        player="government" if i["source"] == "Gov" else "none",
                        score=8 if i["source"] == "Gov" else 1, summary=i["title"]) for i in items]
-        return SimpleNamespace(parsed_output=TriageBatch(items=out),
-                               usage=SimpleNamespace(input_tokens=100, output_tokens=20))
+        return TriageBatch(items=out), {"input": 100, "output": 20}
 
 
 async def test_collect_dedups_and_triages(tmp_path, monkeypatch):

@@ -74,7 +74,7 @@ async def run(day: str | None = None, storage=None, seen=None, server=None, llm=
 
     all_items = [i for items in by_source.values() for i in items]
     fresh = seen.filter_new(all_items)
-    triaged = triage(fresh, client=llm)
+    triaged = triage(fresh, llm=llm)
     storage.write_text(f"raw/{day}/triage.jsonl", jsonl(triaged))
     seen.mark(fresh)
 
