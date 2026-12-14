@@ -38,7 +38,7 @@ jobs:
           gcloud run jobs deploy collect --source . --project "$PROJECT" --region "$REGION" \
             --service-account "pipeline@$PROJECT.iam.gserviceaccount.com" \
             --command python --args="-m,pipeline.collect" \
-            --set-env-vars "GCP_PROJECT=$PROJECT,VERTEX_REGION=global,STORAGE_URL=gs://$PROJECT-raw,SEEN_BACKEND=firestore,CACHE_BACKEND=firestore,TRIAGE_PAUSE_SECONDS=10" \
+            --set-env-vars "GCP_PROJECT=$PROJECT,VERTEX_REGION=global,STORAGE_URL=gs://$PROJECT-raw,SEEN_BACKEND=firestore,CACHE_BACKEND=firestore,TRIAGE_PAUSE_SECONDS=10,LLM_PROVIDER=gemini" \
             --task-timeout 15m --max-retries 1 --memory 1Gi
       - name: Run collect job
         run: gcloud run jobs execute collect --project "$PROJECT" --region "$REGION" --wait
