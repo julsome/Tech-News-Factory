@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -55,8 +56,10 @@ CHUNK = 40
 def make_client():
     from anthropic import AnthropicVertex
 
+    # New Vertex projects start with low per-minute quotas, so back off patiently.
     return AnthropicVertex(project_id=os.environ["GCP_PROJECT"],
-                           region=os.environ.get("VERTEX_REGION", "global"))
+                           region=os.environ.get("VERTEX_REGION", "global"),
+                           max_retries=8)
 
 
 def _compact(item: dict, idx: str) -> dict:
@@ -72,7 +75,10 @@ def triage(items: list[dict], client=None, model: str | None = None) -> list[dic
     model = model or os.environ.get("TRIAGE_MODEL", "claude-haiku-5-5")
     out: list[dict] = []
     usage = {"input": 0, "output": 0}
+    pause = float(os.environ.get("TRIAGE_PAUSE_SECONDS", "0"))
     for start in range(0, len(items), CHUNK):
+        if start and pause:
+            time.sleep(pause)  # stay under requests-per-minute quotas
         chunk = items[start:start + CHUNK]
         payload = [_compact(it, str(start + i)) for i, it in enumerate(chunk)]
         resp = client.messages.parse(
