@@ -76,7 +76,11 @@ def gather(storage, friday: dt.date) -> list[dict]:
         if text:
             rows += [json.loads(l) for l in text.splitlines() if l.strip()]
     by_section = defaultdict(list)
+    seen_urls = set()
     for r in rows:
+        if r.get("url") in seen_urls:
+            continue
+        seen_urls.add(r.get("url"))
         if r.get("section") not in (None, "skip"):
             by_section[r["section"]].append(r)
     picked = []

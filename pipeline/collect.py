@@ -41,6 +41,19 @@ def _server():
     return mcp
 
 
+def seen_free(items: list[dict]) -> list[dict]:
+    """Drop duplicates within one batch only."""
+    from pipeline.seen import fingerprint
+
+    out, fps = [], set()
+    for it in items:
+        fp = fingerprint(it)
+        if fp not in fps:
+            fps.add(fp)
+            out.append(it)
+    return out
+
+
 async def gather(server=None) -> dict[str, list[dict]]:
     out = {}
     async with Client(server or _server()) as c:
@@ -63,6 +76,12 @@ def jsonl(rows: list[dict]) -> str:
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
 
 
+def append_jsonl(storage, key: str, rows: list[dict]) -> None:
+    """Add rows to a day's file, so a second run on the same day never erases the first."""
+    existing = storage.read_text(key) or ""
+    storage.write_text(key, existing + jsonl(rows))
+
+
 async def run(day: str | None = None, storage=None, seen=None, server=None, llm=None) -> dict:
     day = day or dt.datetime.now(ZoneInfo("America/New_York")).date().isoformat()
     storage = storage or make_storage()
@@ -70,12 +89,16 @@ async def run(day: str | None = None, storage=None, seen=None, server=None, llm=
 
     by_source = await gather(server)
     for name, items in by_source.items():
-        storage.write_text(f"raw/{day}/{name}.jsonl", jsonl(items))
+        append_jsonl(storage, f"raw/{day}/{name}.jsonl", items)
 
     all_items = [i for items in by_source.values() for i in items]
-    fresh = seen.filter_new(all_items)
+    # COLLECT_IGNORE_SEEN=1 re-triages everything (one-off recovery runs).
+    if os.environ.get("COLLECT_IGNORE_SEEN") == "1":
+        fresh = seen_free(all_items)
+    else:
+        fresh = seen.filter_new(all_items)
     triaged = triage(fresh, llm=llm)
-    storage.write_text(f"raw/{day}/triage.jsonl", jsonl(triaged))
+    append_jsonl(storage, f"raw/{day}/triage.jsonl", triaged)
     seen.mark(fresh)
 
     stats = {"day": day, "collected": len(all_items), "new": len(fresh),
