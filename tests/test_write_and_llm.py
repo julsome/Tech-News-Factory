@@ -17,10 +17,11 @@ class FakeWriter:
 
     def write(self, system, user, tier, web_search=False):
         self.prompts.append((system, user, web_search))
-        if system == write.CHECK:
-            return user.split("Briefing:\n", 1)[1] + "\n", {"input": 10, "output": 10}
-        return ("# Tech News Factory: week of Dec 18\n\n## The week in one page\n1. [CISA](https://cisa.gov/a)\n\n"
-                "## What to learn next\nLearn zero trust.\n"), {"input": 100, "output": 50}
+        if system.startswith(write.CHECK):
+            return user, {"input": 10, "output": 10}
+        name = user.split('"## ', 1)[1].split('"', 1)[0]
+        body = "Learn zero trust." if name == "What to learn next" else "Outage hit [1]."
+        return f"## {name}\n\n{body}", {"input": 100, "output": 50}
 
 
 def seed(storage):
@@ -52,9 +53,12 @@ async def test_write_run_stores_issue_and_learning_log(tmp_path, monkeypatch):
     stats = await write.run(FRIDAY, raw=raw, issues=issues, server=srv.mcp, llm=llm)
 
     assert stats["items"] == 1 and stats["articles"] == 1
-    assert "Full article body" in llm.prompts[0][1]
+    assert "Full article body" in llm.prompts[0][0]  # sources live in the cached system prompt
+    assert len(llm.prompts) == 18  # 9 sections, each written then checked
     md = issues.read_text("issues/2026-12-18/issue.md")
-    assert md.startswith("# Tech News Factory")
+    assert md.startswith("# Tech News Factory: week of December 18, 2026")
+    assert stats["missing_sections"] == []
+    assert "([1](https://cisa.gov/a))" in md
     assert "<h2>The week in one page</h2>" in issues.read_text("issues/2026-12-18/issue.html")
     assert json.loads(issues.read_text("state/learning_log.json"))[0]["advice"] == "Learn zero trust."
 

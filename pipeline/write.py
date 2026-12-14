@@ -26,47 +26,44 @@ ARTICLE_CHARS = 6000
 PER_SECTION = {"market_moves": 40, "modernization_gov": 30, "industry_temperature": 20,
                "dev_tools": 20, "humans_in_loop": 12, "work_smarter": 12, "try_this_week": 16}
 
-SYSTEM = """You write "Tech News Factory", a weekly briefing for one reader: a technology VP/CTO who
+STYLE = """You write "Tech News Factory", a weekly briefing for one reader: a technology VP/CTO who
 works on portfolio rationalization and modernization, especially secure data and government
 systems, wants to spend less time at a desk, and is on a continuous learning journey.
 
-Write in plain, direct English. Short paragraphs. No hype. Every factual claim must link to its
-source with a Markdown link taken from the provided items; never invent a URL. If the material
-for a section is thin, say so in one line rather than padding.
+Write in plain, direct English. Short paragraphs. No hype. Go deep: explain what happened, why it
+happened, who wins and loses, and what this reader should do or watch. Every factual claim must
+link to its source with a Markdown link taken from the source items; never invent a URL. Cite
+inline as links whose text is a few words, e.g. ([FedScoop](https://...)). Do not use numbered
+citations like [3]. No diagrams, ASCII art or code blocks. If the material for a section is thin,
+say so briefly rather than padding."""
 
-Cite sources inline as Markdown links whose text is a few words, e.g. ([FedScoop](https://...)).
-Do not use numbered citations like [3]. No diagrams, ASCII art or code blocks.
+# (heading, target words, what it covers)
+SECTION_PLAN = [
+    ("Industry temperature", 900,
+     "Hiring, layoffs, funding, sentiment; what people fear or are excited about."),
+    ("Market moves by player", 2000,
+     "Use ### subsections for Cloud providers, Model providers, Software vendors, Integrators and "
+     "implementers, Hardware and infrastructure. Skip a subsection with nothing notable."),
+    ("Modernization and secure government systems", 1500,
+     "Portfolio rationalization, legacy modernization, FedRAMP/CMMC/IL5, agency programs and awards."),
+    ("Developer tools and automation", 1000, "What developers are adopting or dropping, and why."),
+    ("Humans in the loop", 700, "Where review, approval and trust bottlenecks sit, and how teams handle them."),
+    ("Work smarter, away from the desk", 500, "Tools and habits for getting more done with less desk time."),
+    ("Try this week", 600,
+     "Two or three hands-on links. For each: what it is, a 15-minute starter task, and the line "
+     "\"Want to prototype this together? Reply in the project thread.\""),
+    ("What to learn next", 600,
+     "Direct advice: one skill, one read, one conversation to have, tied to this week's news and "
+     "building on the learning log (avoid repeating recent recommendations)."),
+]
+SUMMARY = ("The week in one page", 500,
+           "Five numbered items: the most important things that happened and why they matter to this "
+           "reader. Base it on the sections below.")
 
-Use exactly these sections, as level-2 headings, in this order:
-## The week in one page
-Five numbered items: what happened and why it matters to this reader.
-## Industry temperature
-Hiring, layoffs, funding, sentiment; what people fear or are excited about.
-## Market moves by player
-Subsections (###) for Cloud providers, Model providers, Software vendors, Integrators and
-implementers, Hardware and infrastructure. Skip a subsection with nothing notable.
-## Modernization and secure government systems
-Portfolio rationalization, legacy modernization, FedRAMP/CMMC/IL5, agency programs and awards.
-## Developer tools and automation
-What developers are adopting or dropping, and why.
-## Humans in the loop
-Where review, approval and trust bottlenecks sit, and how teams handle them.
-## Work smarter, away from the desk
-Tools and habits for getting more done with less desk time.
-## Try this week
-Two or three hands-on links. For each: what it is, a 15-minute starter task, and an offer:
-"Want to prototype this together? Reply in the project thread."
-## What to learn next
-Direct advice: one skill, one read, one conversation to have, tied to this week's news and
-building on the learning log (avoid repeating recent recommendations).
-
-Length: about 7,000 to 10,000 words. Start with a level-1 title line:
-"# Tech News Factory: week of <date>". End with a "## Sources" list is NOT needed; links inline are enough."""
-
-CHECK = """You are the fact-checker for the briefing below. Compare every claim with the source
-items provided. Fix any claim the sources do not support, remove any link that is not in the
-source list, and keep everything else word for word. Return the full corrected briefing in
-Markdown and nothing else."""
+CHECK = """You are the fact-checker for one section of a briefing. Compare every claim with the
+source items. Fix any claim the sources do not support, remove any link that is not in the
+source items, and keep everything else word for word. Return only the corrected section in
+Markdown, starting with its heading."""
 
 
 def week_days(friday: dt.date) -> list[str]:
@@ -130,22 +127,39 @@ def source_block(items: list[dict], texts: dict[str, str]) -> str:
 
 
 def draft_and_check(items, texts, learning_log, friday, llm=None):
+    """Write one section per call so each gets room for depth. The sources sit in the
+    system prompt, so repeat calls reuse the cached prefix."""
     if llm is None:
         from pipeline.llm import make_llm
         llm = make_llm()
     sources = source_block(items, texts)
-    user = (f"Week ending {friday.isoformat()}.\n\nLearning log (most recent last):\n"
-            f"{json.dumps(learning_log[-12:], ensure_ascii=False)}\n\nSource items, one JSON per line:\n"
-            f"{sources}")
+    context = (f"\n\nWeek ending {friday.isoformat()}.\n\nLearning log (most recent last):\n"
+               f"{json.dumps(learning_log[-12:], ensure_ascii=False)}\n\nSource items, one JSON per line:\n"
+               f"{sources}")
+    writer_system, check_system = STYLE + context, CHECK + context
     web = os.environ.get("WRITER_WEB_SEARCH", "1") == "1"
-    draft, u1 = llm.write(SYSTEM, user, "smart", web_search=web)
-    final, u2 = llm.write(CHECK, f"Source items:\n{sources}\n\nBriefing:\n{draft}", "smart")
-    return final, [u1, u2]
+    check = os.environ.get("WRITER_CHECK", "1") == "1"
+    usage = []
+
+    def section(name, words, guide, extra=""):
+        ask = (f"Write only the section \"## {name}\", about {words} words. {guide} "
+               f"Start with the line \"## {name}\".{extra}")
+        text, u = llm.write(writer_system, ask, "smart", web_search=web and name != SUMMARY[0])
+        usage.append(u)
+        if check:
+            text, u = llm.write(check_system, text, "smart")
+            usage.append(u)
+        if f"## {name}" not in text:
+            text = f"## {name}\n\n{text}"
+        return text.strip()
+
+    body = [section(*spec) for spec in SECTION_PLAN]
+    summary = section(*SUMMARY, extra="\n\nThe other sections:\n\n" + "\n\n".join(body))
+    title = f"# Tech News Factory: week of {friday.strftime('%B %-d, %Y')}"
+    return "\n\n".join([title, summary, *body]) + "\n", usage
 
 
-SECTIONS = ["The week in one page", "Industry temperature", "Market moves by player",
-            "Modernization and secure government systems", "Developer tools and automation",
-            "Humans in the loop", "Work smarter, away from the desk", "Try this week", "What to learn next"]
+SECTIONS = [SUMMARY[0]] + [name for name, _, _ in SECTION_PLAN]
 
 
 def link_citations(md: str, items: list[dict]) -> str:
