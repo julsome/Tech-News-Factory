@@ -55,3 +55,27 @@ async def test_collect_dedups_and_triages(tmp_path, monkeypatch):
     stats2 = await run("2026-12-15", storage=storage, seen=LocalSeen(tmp_path / "seen.json"),
                        server=srv.mcp, llm=llm)
     assert stats2["new"] == 0 and llm.calls == 0
+
+    # a second run on the same day keeps the first run's triage
+    srv.cache = srv.make_cache()
+    await run("2026-12-14", storage=storage, seen=LocalSeen(tmp_path / "seen.json"),
+              server=srv.mcp, llm=llm)
+    assert len(storage.read_text("raw/2026-12-14/triage.jsonl").splitlines()) == 2
+
+
+async def test_ignore_seen_retriages(tmp_path, monkeypatch):
+    async def hn(c, limit):
+        return [{"source": "hackernews", "id": "1", "title": "A", "url": "https://x.com/a"}]
+
+    async def rss(c, url, name, limit):
+        return []
+
+    monkeypatch.setattr(srv, "_hn_top", hn)
+    monkeypatch.setattr(srv, "_rss_fetch", rss)
+    monkeypatch.setattr(srv, "cache", srv.make_cache())
+    seen = LocalSeen(tmp_path / "seen.json")
+    seen.mark([{"url": "https://x.com/a"}])
+    monkeypatch.setenv("COLLECT_IGNORE_SEEN", "1")
+    stats = await run("2026-12-14", storage=LocalStorage(tmp_path / "d"), seen=seen,
+                      server=srv.mcp, llm=FakeLLM())
+    assert stats["new"] == 1

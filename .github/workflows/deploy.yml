@@ -13,6 +13,10 @@ on:
         type: choice
         options: [none, collect, write]
         default: none
+      ignore_seen:
+        description: "Collect: re-triage stories already seen (recovery only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -77,7 +81,10 @@ jobs:
 
       - name: Run a job now
         if: github.event_name == 'workflow_dispatch' && inputs.run != 'none'
-        run: gcloud run jobs execute "${{ inputs.run }}" --project "$PROJECT" --region "$REGION" --wait
+        run: |
+          EXTRA=()
+          if [ "${{ inputs.ignore_seen }}" = true ]; then EXTRA=(--update-env-vars COLLECT_IGNORE_SEEN=1); fi
+          gcloud run jobs execute "${{ inputs.run }}" --project "$PROJECT" --region "$REGION" --wait "${EXTRA[@]}"
 
       - name: Show results
         if: always() && github.event_name == 'workflow_dispatch' && inputs.run != 'none'
