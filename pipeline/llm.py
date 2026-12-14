@@ -96,8 +96,11 @@ class GeminiVertex:
         tools = [types.Tool(google_search=types.GoogleSearch())] if web_search else None
         resp = self.client.models.generate_content(
             model=_model(self.name, tier), contents=user,
-            config=types.GenerateContentConfig(system_instruction=system, max_output_tokens=32000,
-                                               tools=tools),
+            # Thinking tokens count against max_output_tokens on Gemini, so keep thinking
+            # light and leave room for a 10,000-word issue.
+            config=types.GenerateContentConfig(
+                system_instruction=system, max_output_tokens=65536, tools=tools,
+                thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)),
         )
         return (resp.text or "").strip(), self._usage(resp)
 

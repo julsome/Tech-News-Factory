@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 
@@ -32,6 +33,9 @@ systems, wants to spend less time at a desk, and is on a continuous learning jou
 Write in plain, direct English. Short paragraphs. No hype. Every factual claim must link to its
 source with a Markdown link taken from the provided items; never invent a URL. If the material
 for a section is thin, say so in one line rather than padding.
+
+Cite sources inline as Markdown links whose text is a few words, e.g. ([FedScoop](https://...)).
+Do not use numbered citations like [3]. No diagrams, ASCII art or code blocks.
 
 Use exactly these sections, as level-2 headings, in this order:
 ## The week in one page
@@ -139,6 +143,27 @@ def draft_and_check(items, texts, learning_log, friday, llm=None):
     return final, [u1, u2]
 
 
+SECTIONS = ["The week in one page", "Industry temperature", "Market moves by player",
+            "Modernization and secure government systems", "Developer tools and automation",
+            "Humans in the loop", "Work smarter, away from the desk", "Try this week", "What to learn next"]
+
+
+def link_citations(md: str, items: list[dict]) -> str:
+    """Turn leftover numbered citations like [3] or [3, 16] into links to source n."""
+    def repl(m):
+        links = []
+        for n in re.split(r",\s*", m.group(1)):
+            i = int(n)
+            if 1 <= i <= len(items) and items[i - 1].get("url"):
+                links.append(f"[{i}]({items[i - 1]['url']})")
+        return "(" + ", ".join(links) + ")" if links else m.group(0)
+    return re.sub(r"(?<![\]!(])\[(\d+(?:,\s*\d+)*)\](?![(:])", repl, md)
+
+
+def missing_sections(md: str) -> list[str]:
+    return [s for s in SECTIONS if f"## {s}" not in md]
+
+
 def to_html(md: str) -> str:
     import markdown
 
@@ -166,6 +191,10 @@ async def run(friday: dt.date | None = None, raw=None, issues=None, server=None,
     learning_log = json.loads(log_text) if log_text else []
 
     md, usage = draft_and_check(items, texts, learning_log, friday, llm=llm)
+    md = link_citations(md, items)
+    missing = missing_sections(md)
+    if missing:
+        log.warning("issue is missing sections: %s", missing)
     week = friday.isoformat()
     issues.write_text(f"issues/{week}/issue.md", md)
     issues.write_text(f"issues/{week}/issue.html", to_html(md))
@@ -173,7 +202,7 @@ async def run(friday: dt.date | None = None, raw=None, issues=None, server=None,
     learning_log.append({"week": week, "advice": extract_learning(md)})
     issues.write_text("state/learning_log.json", json.dumps(learning_log, ensure_ascii=False))
     stats = {"week": week, "items": len(items), "articles": len(texts),
-             "words": len(md.split()), "usage": usage}
+             "words": len(md.split()), "missing_sections": missing, "usage": usage}
     issues.write_text(f"issues/{week}/run.json", json.dumps(stats))
     return stats
 
