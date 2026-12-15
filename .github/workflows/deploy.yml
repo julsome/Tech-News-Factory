@@ -11,7 +11,7 @@ on:
       run:
         description: "Job to run after deploying"
         type: choice
-        options: [none, collect, write]
+        options: [none, collect, write, send]
         default: none
       ignore_seen:
         description: "Collect: re-triage stories already seen (recovery only)"
@@ -55,6 +55,23 @@ jobs:
           gcloud builds submit --project "$PROJECT" --region "$REGION" --tag "$IMAGE" .
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
+      - name: Sync email secrets to Secret Manager
+        # Kept as GitHub secrets so neither the key nor the address is in this public repo.
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RECIPIENT: ${{ secrets.RECIPIENT }}
+        run: |
+          put() {  # name, value
+            [ -z "$2" ] && { echo "::warning::GitHub secret for $1 is not set; email stays off"; return 1; }
+            gcloud secrets describe "$1" --project "$PROJECT" >/dev/null 2>&1 || \
+              gcloud secrets create "$1" --project "$PROJECT" --replication-policy=automatic
+            CURRENT=$(gcloud secrets versions access latest --secret "$1" --project "$PROJECT" 2>/dev/null || true)
+            [ "$CURRENT" = "$2" ] || printf '%s' "$2" | gcloud secrets versions add "$1" --project "$PROJECT" --data-file=-
+          }
+          if put resend-api-key "$RESEND_API_KEY" && put recipient "$RECIPIENT"; then
+            echo "EMAIL=on" >> "$GITHUB_ENV"
+          fi
+
       - name: Deploy jobs
         run: |
           COMMON="GCP_PROJECT=$PROJECT,VERTEX_REGION=global,LLM_PROVIDER=$LLM_PROVIDER,STORAGE_URL=gs://$PROJECT-raw,CACHE_BACKEND=firestore"
@@ -66,6 +83,13 @@ jobs:
             --service-account "$SA" --command python --args="-m,pipeline.write" \
             --set-env-vars "$COMMON,ISSUES_URL=gs://$PROJECT-issues" \
             --task-timeout 60m --max-retries 2 --memory 2Gi
+          if [ "$EMAIL" = on ]; then
+            gcloud run jobs deploy send --image "$IMAGE" --project "$PROJECT" --region "$REGION" \
+              --service-account "$SA" --command python --args="-m,pipeline.send" \
+              --set-env-vars "$COMMON,ISSUES_URL=gs://$PROJECT-issues" \
+              --set-secrets "RESEND_API_KEY=resend-api-key:latest,RECIPIENT=recipient:latest" \
+              --task-timeout 5m --max-retries 2 --memory 512Mi
+          fi
 
       - name: Schedules (Eastern time)
         run: |
@@ -78,6 +102,7 @@ jobs:
           }
           schedule collect-daily "0 5 * * *" collect
           schedule write-friday "0 3 * * 5" write
+          if [ "$EMAIL" = on ]; then schedule send-friday "30 7 * * 5" send; fi
 
       - name: Run a job now
         if: github.event_name == 'workflow_dispatch' && inputs.run != 'none'
@@ -90,11 +115,11 @@ jobs:
         if: always() && github.event_name == 'workflow_dispatch' && inputs.run != 'none'
         run: |
           DAY=$(TZ=America/New_York date +%F)
-          if [ "${{ inputs.run }}" = collect ]; then
-            gcloud storage cat "gs://$PROJECT-raw/raw/$DAY/run.json" || true
-          else
-            gcloud storage cat "gs://$PROJECT-issues/issues/$DAY/run.json" || true
-            gcloud storage cat "gs://$PROJECT-issues/issues/$DAY/issue.md" | head -c 60000 || true
-          fi
+          case "${{ inputs.run }}" in
+            collect) gcloud storage cat "gs://$PROJECT-raw/raw/$DAY/run.json" || true ;;
+            write)   gcloud storage cat "gs://$PROJECT-issues/issues/$DAY/run.json" || true
+                     gcloud storage cat "gs://$PROJECT-issues/issues/$DAY/issue.md" || true ;;
+            send)    gcloud storage cat "gs://$PROJECT-issues/issues/$DAY/sent.json" || true ;;
+          esac
           gcloud logging read "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"${{ inputs.run }}\" AND severity>=WARNING" \
             --project "$PROJECT" --freshness 90m --limit 30 --format 'value(textPayload)' || true
